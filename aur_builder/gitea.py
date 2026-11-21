@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -20,6 +21,41 @@ def request(url: str, token: str, *, method: str, body: bytes | None = None,
             return resp.status
     except urllib.error.HTTPError as e:
         return e.code
+
+
+def get_json(url: str, token: str):
+    """GET a URL and return (status, parsed JSON body)."""
+    req = urllib.request.Request(url, method="GET")
+    req.add_header("Authorization", f"token {token}")
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        return e.code, None
+
+
+def list_remote_versions(gitea_base: str, owner: str, token: str) -> dict[str, set[str]]:
+    versions: dict[str, set[str]] = {}
+    base = gitea_base.rstrip("/")
+    limit = 50
+    page = 1
+    while True:
+        url = (f"{base}/api/v1/packages/{owner}"
+               f"?type=arch&page={page}&limit={limit}")
+        status, body = get_json(url, token)
+        if status != 200 or not isinstance(body, list):
+            raise UploadError(f"list packages for {owner} failed (HTTP {status})")
+        if not body:
+            break
+        for item in body:
+            name = item.get("name")
+            ver = item.get("version")
+            if name and ver:
+                versions.setdefault(name, set()).add(ver)
+        if len(body) < limit:
+            break
+        page += 1
+    return versions
 
 
 def parse_artifact(filename: str) -> str:
@@ -74,6 +110,7 @@ def upload_artifact(artifact: Path, *, gitea_base: str, owner: str,
 def ensure_token(token: str | None) -> str:
     if not token:
         raise UploadError(
-            "no Gitea token: pass --token or set GITEA_TOKEN (required to upload)"
+            "no Gitea token: pass --token or set GITEA_TOKEN "
+            "(required to compare against / upload to the Gitea registry)"
         )
     return token

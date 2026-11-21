@@ -11,6 +11,7 @@ class Package:
     base: str
     pkgver: str
     pkgrel: str
+    epoch: str = ""
     names: list[str] = field(default_factory=list)
     depends: list[str] = field(default_factory=list)
     makedepends: list[str] = field(default_factory=list)
@@ -19,7 +20,13 @@ class Package:
 
     @property
     def version(self) -> str:
-        return f"{self.pkgver}-{self.pkgrel}"
+        ver = f"{self.pkgver}-{self.pkgrel}"
+        try:
+            if self.epoch and int(self.epoch) > 0:
+                return f"{self.epoch}:{ver}"
+        except ValueError:
+            pass
+        return ver
 
     @property
     def primary_name(self) -> str:
@@ -83,6 +90,7 @@ def load_package(pkg_dir: str | os.PathLike) -> Package:
         base=base,
         pkgver=fields.get("pkgver", ""),
         pkgrel=fields.get("pkgrel", "1"),
+        epoch=fields.get("epoch", ""),
         names=[n.strip() for n in names if n and n.strip()],
         depends=[_split_dep(x) for x in fields.get("list:depends", [])],
         makedepends=[_split_dep(x) for x in fields.get("list:makedepends", [])],

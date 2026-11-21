@@ -1,16 +1,18 @@
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 from .build import BuildError, make_local_repo
-from .gitea import UploadError, ensure_token, parse_artifact, upload_artifact
+from .gitea import (UploadError, ensure_token, list_remote_versions,
+                    parse_artifact, upload_artifact)
 from .graph import DepGraph, DependencyError
 from .srcinfo import discover_packages
-from .params import parse_only
+from .params import parse_config, parse_only
 
 
 DEFAULT_AUR_BUILDS = "http://git.friedmicro-lab.org/Homelab_Infra_Public/aur-builds"
@@ -30,17 +32,29 @@ def parse_args(argv=None) -> argparse.Namespace:
                    help="Gitea base URL")
     p.add_argument("--owner", default="Homelab_Infra_Public",
                    help="Gitea org/user owning the Arch registry")
-    p.add_argument("--token", default=None,
+    p.add_argument("--token", default=os.environ.get("GITEA_TOKEN"),
                    help="Gitea API token (defaults to GITEA_TOKEN env)")
     p.add_argument("--dry-run", action="store_true",
                    help="resolve and print the build order, then exit")
     p.add_argument("--no-upload", action="store_true",
                    help="build only; do not upload to Gitea")
+    p.add_argument("--install-all", action="store_true",
+                   help="install every built package with pacman -U even when "
+                        "nothing else in the build order depends on it (leaf "
+                        "packages). By default leaf packages are built and "
+                        "repo-added but not installed, so mutually-conflicting "
+                        "packages like wayvr/wayvr-git can both be built.")
     p.add_argument("--force-upload", action="store_true",
                    help="on HTTP 409, delete the existing file then re-upload")
     p.add_argument("--only", default=None, metavar="PKGS",
                    help="comma-separated package dirs to build (in dep order); "
                         "dependencies are still built first")
+    p.add_argument("--config", default=None, metavar="PATH",
+                   help="path to a config.yaml whose `always-build` list forces "
+                        "rebuilds; packages not listed are skipped unless they are "
+                        "missing from Gitea or their local version differs from the "
+                        "published one. If the file is absent, build everything "
+                        "(legacy behavior, no Gitea reach-out).")
     return p.parse_args(argv)
 
 
@@ -59,7 +73,10 @@ def ensure_checkout(args) -> Path:
     return repo
 
 
-def build(args, order) -> list[Path]:
+def build(args, order, graph) -> list[Path]:
+    install_needed = set()
+    for p in order:
+        install_needed |= graph.in_repo_deps.get(p.dir, set())
     try:
         workdir = Path(tempfile.mkdtemp(prefix="aur-build-"))
         repo_obj = make_local_repo(workdir)
@@ -67,7 +84,8 @@ def build(args, order) -> list[Path]:
         for p in order:
             print(f"[build] {p.primary_name} {p.version} ...")
             new = repo_obj.build_package(p)
-            repo_obj.repo_add(new)
+            install = args.install_all or p.dir in install_needed
+            repo_obj.repo_add(new, install=install)
             artifacts.extend(new)
             for a in new:
                 print(f"  built {a.name}")
@@ -107,6 +125,13 @@ def main(argv=None) -> int:
     args = parse_args(argv)
 
     repo = ensure_checkout(args)
+
+    if not args.config:
+        auto_cfg = repo / "config.yaml"
+        if auto_cfg.is_file():
+            args.config = str(auto_cfg)
+            print(f"[config] AUR_BUILD_CONFIG unset; using {auto_cfg}")
+
     pkgs = discover_packages(repo)
     if not pkgs:
         print("no packages found under", repo, file=sys.stderr)
@@ -128,10 +153,20 @@ def main(argv=None) -> int:
     if args.only:
         order = parse_only(args, order, graph)
 
+    config_path = Path(args.config) if args.config else None
+    if config_path and config_path.is_file():
+        try:
+            token = ensure_token(args.token)
+        except UploadError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
+        remote = list_remote_versions(args.gitea, args.owner, token)
+        order = parse_config(args, order, graph, remote)
+
     if args.dry_run:
         return 0
 
-    artifacts = build(args, order)
+    artifacts = build(args, order, graph)
     upload_artifacts(args, artifacts)
 
     return 0

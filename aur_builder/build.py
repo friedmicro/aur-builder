@@ -88,13 +88,15 @@ class LocalRepo:
             )
         return artifacts
 
-    def repo_add(self, artifacts: list[Path]) -> None:
+    def repo_add(self, artifacts: list[Path], install: bool = True) -> None:
         if not artifacts:
             return
         argv = ["repo-add", str(self.db)] + [str(a) for a in artifacts]
         proc = self._run(argv)
         if proc.returncode != 0:
             raise BuildError("repo-add failed:\n" + (proc.stdout + proc.stderr)[:2000])
+        if not install:
+            return
         proc = self._sudo(["pacman", "-U", "--noconfirm"] + [str(a) for a in artifacts])
         if proc.returncode != 0:
             raise BuildError("pacman -U install failed:\n" + (proc.stdout + proc.stderr)[:2000])
