@@ -2,6 +2,9 @@
 set -euo pipefail
 sed -i 's/^#MAKEFLAGS="-j2"/MAKEFLAGS="-j$(nproc --ignore=2)"/' /etc/makepkg.conf
 
+# Make sure the image we are in has latest packages so we don't hit an error on our first build
+pacman -Syu --noconfirm
+
 # Clone repo so that we can modify it rather than depend on the clone operation
 AUR_BUILDS_URL="http://git.friedmicro-lab.org/Homelab_Infra_Public/aur-builds"
 REPO="/build/aur-builds"

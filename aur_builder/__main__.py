@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .build import BuildError, make_local_repo
 from .gitea import (UploadError, ensure_token, list_remote_versions,
-                    parse_artifact, upload_artifact)
+                    parse_artifact, prune_old_versions, upload_artifact)
 from .graph import DepGraph, DependencyError
 from .srcinfo import discover_packages
 from .params import parse_config, parse_only
@@ -44,6 +44,9 @@ def parse_args(argv=None) -> argparse.Namespace:
                         "packages). By default leaf packages are built and "
                         "repo-added but not installed, so mutually-conflicting "
                         "packages like wayvr/wayvr-git can both be built.")
+    p.add_argument("--keep-old-versions", action="store_true",
+                   help="after an upload, keep the package's other versions on Gitea "
+                        "(default deletes them so the repo index serves the new one)")
     p.add_argument("--force-upload", action="store_true",
                    help="on HTTP 409, delete the existing file then re-upload")
     p.add_argument("--only", default=None, metavar="PKGS",
@@ -109,9 +112,14 @@ def upload_artifacts(args, artifacts):
     for a in artifacts:
         try:
             name = parse_artifact(a.name)
-            print(f"[upload] {upload_artifact(
+            msg = upload_artifact(
                 a, gitea_base=args.gitea, owner=args.owner,
-                name=name, token=token, force=args.force_upload)}")
+                name=name, token=token, force=args.force_upload)
+            print(f"[upload] {msg}")
+            if not args.keep_old_versions and msg.startswith(("uploaded", "re-uploaded")):
+                for m in prune_old_versions(a, gitea_base=args.gitea, owner=args.owner,
+                                            name=name, token=token):
+                    print(f"[prune] {m}")
         except UploadError as e:
             print(f"error: {e}", file=sys.stderr)
             failures += 1

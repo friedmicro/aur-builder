@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -105,6 +106,48 @@ def upload_artifact(artifact: Path, *, gitea_base: str, owner: str,
     if status == 400:
         raise UploadError(f"Gitea rejected {artifact.name} (HTTP 400, invalid package)")
     raise UploadError(f"upload {artifact.name} failed (HTTP {status})")
+
+
+def artifact_version_arch(filename: str) -> tuple[str, str]:
+    stem = filename.split(".pkg.tar.")[0]
+    parts = stem.split("-")
+    if len(parts) < 4:
+        raise UploadError(f"cannot parse artifact filename: {filename}")
+    return f"{parts[-3]}-{parts[-2]}", parts[-1]
+
+
+def list_package_versions(gitea_base: str, owner: str, name: str, token: str) -> set[str]:
+    base = gitea_base.rstrip("/")
+    q = urllib.parse.quote(name)
+    versions: set[str] = set()
+    limit = 50
+    page = 1
+    while True:
+        status, body = get_json(
+            f"{base}/api/v1/packages/{owner}?type=arch&q={q}&page={page}&limit={limit}", token)
+        if status != 200 or not isinstance(body, list):
+            raise UploadError(f"list versions of {name} failed (HTTP {status})")
+        versions.update(i["version"] for i in body if i.get("name") == name and i.get("version"))
+        if len(body) < limit:
+            break
+        page += 1
+    return versions
+
+
+def prune_old_versions(artifact: Path, *, gitea_base: str, owner: str,
+                       name: str, token: str) -> list[str]:
+    # The Arch delete endpoint rebuilds the repo index; the /api/v1 package delete does not.
+    keep, arch = artifact_version_arch(artifact.name)
+    base = gitea_base.rstrip("/")
+    out = []
+    for old in sorted(list_package_versions(gitea_base, owner, name, token) - {keep}):
+        url = (f"{base}/api/packages/{owner}/arch/{name}/{name}/"
+               f"{urllib.parse.quote(old, safe='')}/{arch}")
+        status = request(url, token, method="DELETE")
+        if status not in (200, 204):
+            raise UploadError(f"delete {name} {old} ({arch}) failed (HTTP {status})")
+        out.append(f"deleted {name} {old} ({arch})")
+    return out
 
 
 def ensure_token(token: str | None) -> str:

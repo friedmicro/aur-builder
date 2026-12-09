@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 UNIFIED_MARKER = ".$(git rev-parse --short HEAD)"
@@ -90,7 +91,10 @@ def get_versions(workdir, cache, url) -> tuple[str, str]:
     clone = clone_source(workdir, cache, url)
     full = git(["rev-parse", "HEAD"], cwd=clone)
     short = git(["rev-parse", "--short", "HEAD"], cwd=clone)
-    newver = f".{short}"
+    # Hashes alone don't order: prefix the commit time so pacman and Gitea both see newer builds as newer.
+    ts = int(git(["show", "-s", "--format=%ct", "HEAD"], cwd=clone))
+    stamp = datetime.fromtimestamp(ts, timezone.utc).strftime("%Y%m%d%H%M%S")
+    newver = f".{stamp}.{short}"
     return full, newver
 
 
